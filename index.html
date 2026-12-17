@@ -1,17 +1,28 @@
 <!doctype html>
 <html>
+<head><meta charset="utf-8"></head>
 <body style="font-family:sans-serif;max-width:700px;margin:auto">
+<script src="https://cdn.jsdelivr.net/npm/exifr@7.1.3/dist/full.umd.js"></script>
+
+<h3>Step 1: Calibration photo</h3>
+<p>Take one photo with the phone's normal camera app, then pick it here.</p>
+<input type="file" id="calfile" accept="image/jpeg">
+<pre id="calout">No calibration yet</pre>
+
+<h3>Step 2: Capture</h3>
 <video id="v" autoplay playsinline muted style="width:100%;background:#000"></video>
 <canvas id="c" style="display:none"></canvas>
-<p>Depression δ: <b id="t">-</b>° &nbsp; Roll: <b id="r">-</b>°</p>
+<p>δ <b id="t">-</b>° &nbsp; roll <b id="r">-</b>°</p>
 <label>Camera height h (mm): <input id="h" type="number" value="1400"></label><br><br>
-<button id="start">1. Start camera</button>
-<button id="shot">2. Capture</button>
+<button id="start">Start camera</button>
+<button id="shot">Capture</button>
+
 <script>
 let o = {beta: null, gamma: null};
-window.addEventListener('deviceorientation', e => { o = {beta: e.beta, gamma: e.gamma}; });
+let cal = JSON.parse(localStorage.getItem('cal') || 'null');
+if (cal) calout.textContent = JSON.stringify(cal, null, 2);
 
-// Depression: flat on table (beta 0) = looking straight down = 90°
+window.addEventListener('deviceorientation', e => { o = {beta: e.beta, gamma: e.gamma}; });
 setInterval(() => {
   if (o.beta !== null) {
     t.textContent = (90 - o.beta).toFixed(1);
@@ -19,11 +30,50 @@ setInterval(() => {
   }
 }, 200);
 
+// Step 1: read EXIF from the calibration photo
+calfile.onchange = async () => {
+  const file = calfile.files[0];
+  const x = await exifr.parse(file, [
+    'FocalLength', 'FocalLengthIn35mmFilm', 'ExifImageWidth', 'ExifImageHeight',
+    'FocalPlaneXResolution', 'FocalPlaneResolutionUnit', 'DigitalZoomRatio', 'Make', 'Model'
+  ]);
+  const W = x.ExifImageWidth, H = x.ExifImageHeight;
+
+  // Method A: sensor pixel pitch from the FocalPlane tags (unit: 2=inch, 3=cm, 4=mm)
+  const unitMM = {2: 25.4, 3: 10, 4: 1}[x.FocalPlaneResolutionUnit];
+  let fpx = null, method = '';
+  if (x.FocalLength && x.FocalPlaneXResolution && unitMM) {
+    const pitchMM = unitMM / x.FocalPlaneXResolution;   // mm per pixel
+    fpx = x.FocalLength / pitchMM;
+    method = 'sensor pitch (FocalPlane tags)';
+  } else if (x.FocalLengthIn35mmFilm) {
+    // Method B: 35mm-equivalent; full-frame width is 36 mm
+    fpx = x.FocalLengthIn35mmFilm * W / 36;
+    method = '35mm equivalent';
+  }
+
+  cal = {
+    f_px_at_W: fpx, W, H, method,
+    focal_mm: x.FocalLength || null,
+    digital_zoom: x.DigitalZoomRatio || 1,
+    make: x.Make || '', model: x.Model || ''
+  };
+  localStorage.setItem('cal', JSON.stringify(cal));
+  calout.textContent = JSON.stringify(cal, null, 2) +
+    (cal.digital_zoom > 1 ? '\nWARNING: digital zoom was used' : '');
+};
+
+// Step 2: camera
 start.onclick = async () => {
   v.srcObject = await navigator.mediaDevices.getUserMedia({
     video: {facingMode: {ideal: 'environment'}, width: {ideal: 4000}, height: {ideal: 3000}}
   });
 };
+
+// f in pixels at the current video width (scales with image width)
+function fAt(Wnow) {
+  return cal && cal.f_px_at_W ? cal.f_px_at_W * Wnow / cal.W : null;
+}
 
 function save(blob, name) {
   const a = document.createElement('a');
@@ -33,16 +83,23 @@ function save(blob, name) {
 }
 
 shot.onclick = () => {
-  const w = v.videoWidth, ht = v.videoHeight;
-  c.width = w; c.height = ht;
-  c.getContext('2d').drawImage(v, 0, 0, w, ht);
+  if (!cal || !cal.f_px_at_W) { alert('Do the calibration photo first'); return; }
+  const Wn = v.videoWidth, Hn = v.videoHeight;
+  c.width = Wn; c.height = Hn;
+  c.getContext('2d').drawImage(v, 0, 0, Wn, Hn);
+
   const name = 'crack_' + Date.now();
+  const f = fAt(Wn);
   const data = {
     time_ms: Date.now(),
-    width_px: w, height_px: ht,
+    device: navigator.userAgent,
+    width_px: Wn, height_px: Hn,
+    fx: f, fy: f,                 // assumes square pixels
+    cx: Wn / 2, cy: Hn / 2,       // assumes principal point at image centre
     delta_deg: 90 - o.beta,
     roll_deg: o.gamma,
-    h_mm: Number(h.value)
+    h_mm: Number(h.value),
+    calibration: cal
   };
   c.toBlob(b => save(b, name + '.jpg'), 'image/jpeg', 0.95);
   save(new Blob([JSON.stringify(data, null, 2)]), name + '.json');
