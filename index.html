@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+<body style="font-family:sans-serif;max-width:700px;margin:auto">
+<video id="v" autoplay playsinline muted style="width:100%;background:#000"></video>
+<canvas id="c" style="display:none"></canvas>
+<p>Depression δ: <b id="t">-</b>° &nbsp; Roll: <b id="r">-</b>°</p>
+<label>Camera height h (mm): <input id="h" type="number" value="1400"></label><br><br>
+<button id="start">1. Start camera</button>
+<button id="shot">2. Capture</button>
+<script>
+let o = {beta: null, gamma: null};
+window.addEventListener('deviceorientation', e => { o = {beta: e.beta, gamma: e.gamma}; });
+
+// Depression: flat on table (beta 0) = looking straight down = 90°
+setInterval(() => {
+  if (o.beta !== null) {
+    t.textContent = (90 - o.beta).toFixed(1);
+    r.textContent = o.gamma.toFixed(1);
+  }
+}, 200);
+
+start.onclick = async () => {
+  v.srcObject = await navigator.mediaDevices.getUserMedia({
+    video: {facingMode: {ideal: 'environment'}, width: {ideal: 4000}, height: {ideal: 3000}}
+  });
+};
+
+function save(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+}
+
+shot.onclick = () => {
+  const w = v.videoWidth, ht = v.videoHeight;
+  c.width = w; c.height = ht;
+  c.getContext('2d').drawImage(v, 0, 0, w, ht);
+  const name = 'crack_' + Date.now();
+  const data = {
+    time_ms: Date.now(),
+    width_px: w, height_px: ht,
+    delta_deg: 90 - o.beta,
+    roll_deg: o.gamma,
+    h_mm: Number(h.value)
+  };
+  c.toBlob(b => save(b, name + '.jpg'), 'image/jpeg', 0.95);
+  save(new Blob([JSON.stringify(data, null, 2)]), name + '.json');
+};
+</script>
+</body>
+</html>
